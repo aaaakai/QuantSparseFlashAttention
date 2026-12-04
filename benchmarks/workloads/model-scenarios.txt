@@ -1,0 +1,5 @@
+QSFA 模型场景
+N1=64，topk=2048,D=512,Drope=64,Q:bf16,KV:fp8,
+B:1 to 20
+S1:6 1k 4k 8k
+S2:1k 10k 100k 1M
