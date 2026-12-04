@@ -4,7 +4,6 @@ import torch
 from qsfa_launch import launch_args
 from qsfa_tile_ops import (NPU_ARCH, _matrix_tensor, _matrix_tile,
                            _mode2_unpack_group, static_range)
-
 _CACHE = {}
 _ROWS = 64
 

@@ -1,12 +1,9 @@
 """Warm, flat GM bindings for the Catlass DSL 2.2.1 launch ABI."""
 from importlib.metadata import version
-
 import catlass.tla as tla
 from catlass.tla.runtime import from_dlpack
 import torch
 import torch_npu
-
-
 _SUPPORTED = version('ascend-catlass-dsl') == '2.2.1'
 
 

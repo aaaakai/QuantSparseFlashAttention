@@ -12,8 +12,6 @@ import torch
 
 
 ROOT = Path(__file__).resolve().parent
-CANDIDATE_SHA = '7be6345d17bf112d6f1a46f76a60f36facf7d72e6f5ff21c8ed3d7a989dc4c92'
-BASE_SHA = 'de2b423aa76e53b3fee765cdd51b784df9decdd74d31f75bfbb546ce2927efc6'
 NQ, DIM, TOPK, PAGE, RECORD = 64, 576, 2048, 128, 656
 PERF_SCALE = DIM ** -0.5
 
@@ -32,17 +30,10 @@ def load_jsonl(path):
 
 def load_candidate():
     module_name = os.environ.get('QSFA_CANDIDATE_MODULE', 'qsfa')
-    base_name = os.environ.get('QSFA_BASE_MODULE', 'mixed_quant_sparse_flash_mla_prefill')
     candidate = importlib.import_module(module_name)
-    base = importlib.import_module(base_name)
-    actual = digest(candidate.__file__), digest(base.__file__)
     expected = os.environ.get('QSFA_EXPECT_CANDIDATE_SHA')
-    if expected and actual[0] != expected:
-        raise ValueError(f'candidate SHA-256 mismatch: expected {expected}, actual {actual[0]}')
-    if (module_name == 'qsfa_950dt_tuned' and
-            base_name == 'mixed_quant_sparse_flash_mla_prefill' and
-            not expected and actual != (CANDIDATE_SHA, BASE_SHA)):
-        raise ValueError(f'baseline candidate source has changed: {actual}')
+    if expected and digest(candidate.__file__) != expected:
+        raise ValueError(f'candidate SHA-256 mismatch for {candidate.__file__}')
     return candidate
 
 
@@ -156,7 +147,9 @@ def make_accuracy(case, device):
 
 
 def model_inputs(batch, s1, s2, device, q_storage=None):
-    pages = s2 // PAGE
+    if min(batch, s1, s2) <= 0:
+        raise ValueError("model inputs require positive B, S1 and S2")
+    pages = (s2 + PAGE - 1) // PAGE
     rng = np.random.default_rng(99001 + s1)
     if q_storage is None:
         q_storage = torch.empty((batch, s1, NQ, DIM), dtype=torch.bfloat16, device=device)

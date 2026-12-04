@@ -8,7 +8,7 @@ from qsfa_tile_ops import (
 
 
 @tla.jit
-def _qk_fixed(
+def _resident_qk(
     sync, bufs, q_l1, slot, swap_l0: tla.Constexpr[bool] = False,
     prob_l0_free=None, has_value=False, first_depth_ready=None,
 ):

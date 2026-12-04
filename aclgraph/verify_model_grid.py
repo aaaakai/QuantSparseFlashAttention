@@ -40,7 +40,7 @@ def fill_periodic(shape, tile):
 
 
 def inputs(b, s1, s2):
-    t, p = b*s1, s2//128
+    t, p = b*s1, (s2+127)//128
     rng = np.random.default_rng(10201)
     qt = torch.from_numpy(rng.standard_normal((17, 64, 576), dtype=np.float32)*0.55).bfloat16().npu()
     q = fill_periodic((t, 64, 576), qt)
@@ -104,6 +104,7 @@ def check(b, s1, s2):
         assert captured >= 1 and first_replayed and first_replayed <= graph_ids['capture_end'], dict(evidence)
         args[0].neg_()
         args[3].copy_(args[3].flip([1]))
+        args[4].sub_(torch.arange(1, b + 1, dtype=torch.int32, device=args[4].device))
         out = compiled(*args)
         compare(out, reference(args, cu))
         assert not torch.equal(before, out[-1, :2].cpu()), 'live-input witness did not change'
@@ -123,8 +124,8 @@ def main():
     if not 0 <= args.part < args.parts:
         p.error('expected 0 <= part < parts')
     cases = [tuple(map(int, x.split(','))) for x in args.case] if args.case else GRID
-    if len(cases) != len(set(cases)) or not set(cases) <= set(GRID):
-        p.error('duplicate or unknown model case')
+    if len(cases) != len(set(cases)) or any(not (1 <= b <= 20 and 6 <= q <= 8192 and 1024 <= k <= 1048576) for b, q, k in cases):
+        p.error('duplicate model case or shape outside the model range')
     cases = cases[args.part::args.parts]
     torch.npu.set_device(0); torch.npu.set_compile_mode(jit_compile=False)
     torch._dynamo.config.suppress_errors = False

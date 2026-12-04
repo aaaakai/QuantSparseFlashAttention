@@ -9,6 +9,7 @@ from pathlib import Path
 import time
 import numpy as np
 import torch
+from bf16_reference import pytest_bf16, stored_mode
 from model_rows import capture, audit_l2
 from pytest_reference import pytest_outputs
 from qsfa_fp64 import golden
@@ -72,7 +73,7 @@ def measure(case, out):
     ]
     if y.dtype != torch.bfloat16 or peer.dtype != torch.float32 or ref.dtype != torch.float64:
         raise TypeError(f'unexpected candidate, pytest or golden dtype: {y.dtype}, {peer.dtype}, {ref.dtype}')
-    low_reference = peer.to(y.dtype)
+    low_reference = pytest_bf16(peer)
     oracle = ref.bfloat16()
     folder = out / str(case["id"])
     folder.mkdir(parents=True, exist_ok=True)
@@ -81,6 +82,7 @@ def measure(case, out):
         "ascendc_vs_pytest": metrics(chip, peer),
         "qsfa_vs_ascendc": metrics(y, chip),
         "pytest_vs_fp64": metrics(peer, ref),
+        "bf16_peer_vs_fp64": metrics(low_reference, ref),
         "qsfa_vs_fp64": metrics(y, ref),
         "ascendc_vs_fp64": metrics(chip, ref),
         "bf16_floor_vs_fp64": metrics(oracle, ref),
@@ -89,6 +91,8 @@ def measure(case, out):
         k: audit_l2(t, ref, p)
         for k, t, p in [
             ("bf16_peer", y, low_reference),
+            ("ascendc_vs_bf16_peer", chip, low_reference),
+            ("pytest_bf16_control", y, peer.bfloat16()),
             ("pytest_fp32_diagnostic", y, peer),
             ("against_ascendc", y, chip),
             ("ascendc_vs_pytest_fp32", chip, peer),
@@ -108,6 +112,7 @@ def measure(case, out):
         rows=spec["rows"],
         counts=[len(x) for x in records],
         dispatch=trace,
+        low_reference={"mode": "pytest"},
         metrics=dos,
         l2=ratios,
         pytest=checks,
@@ -117,6 +122,8 @@ def measure(case, out):
         qsfa=y.float().numpy(),
         golden=ref.numpy(),
         pytest_default=peer.numpy(),
+        low_bf16=low_reference.float().numpy(),
+        low_mode="pytest",
         ascendc=chip.float().numpy(),
     )
     (folder / "case.tmp").write_text(json.dumps(result, allow_nan=False))
@@ -130,6 +137,9 @@ def main():
     p.add_argument("out", type=Path)
     p.add_argument("--ids", type=int, nargs="+")
     args = p.parse_args()
+    for previous in args.out.glob("*/case.json"):
+        if stored_mode(json.loads(previous.read_text())) != "pytest":
+            p.error(f"{previous} used a different BF16 peer; select a fresh output directory")
     torch.set_num_threads(2)
     for case in json.loads(args.manifest.read_text()):
         idx = case["id"]

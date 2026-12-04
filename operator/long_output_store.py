@@ -2,6 +2,7 @@ import catlass.tla as tla
 from qsfa_tile_ops import (Q_ROWS, HEAD_DIM, VL, _wait_both_aiv, _mode2_finish_values, _dm, _sum, _max,
     _set_both_aiv, _matrix_layout, _signal_pipe, _vector_layout, _stats, static_range)
 
+
 @tla.jit
 def _mode2_write_output_half(
     sync, bufs, out, lse, task, part, emit_lse: tla.Constexpr[bool], free_flag, ready_flag,

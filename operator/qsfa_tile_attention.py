@@ -5,11 +5,10 @@
 # ---------------------------------------------------------------------------
 
 """950DT mode-2 prefill with a variable-length prefix and a streamed full-TopK tail."""
-
 import catlass.tla as tla
 from qsfa_launch import launch_args
 import torch
-
+from qsfa_native_online import native_online_softmax
 from qsfa_tile_ops import (
     D_CHUNK,
     HEAD_DIM,
@@ -17,7 +16,6 @@ from qsfa_tile_ops import (
     KV_SLOTS,
     NPU_ARCH,
     Q_ROWS,
-    ROPE_DIM,
     VL,
     V_SEGS,
     _EXECUTOR_CACHE,
@@ -32,7 +30,6 @@ from qsfa_tile_ops import (
     _build_cu_impl,
     _check_tensor,
     _clamp_row_count,
-    _csa_init_fixed_decode,
     _csa_pv_update,
     _cube_cores,
     _dummy,
@@ -69,7 +66,7 @@ from qsfa_tile_ops import (
 
 
 @tla.jit
-def _mode2_fixed_tiles(
+def _resident_pv_tiles(
     sync,
     bufs,
     q,
@@ -334,7 +331,7 @@ def _mode2_fixed_tiles(
                         _mode2_qk(
                             sync, bufs, q_l1, key_slot, False, prob_l0_free, step >= 2
                         )
-            _mode2_softmax(
+            native_online_softmax(
                 sync,
                 bufs,
                 score_weights,
@@ -546,7 +543,7 @@ def _mode2_query_range(
     has_sinks: tla.Constexpr[bool],
     has_topk_length: tla.Constexpr[bool],
     want_lse: tla.Constexpr[bool],
-    fixed: tla.Constexpr[bool],
+    resident_pv: tla.Constexpr[bool],
     stream_queries: tla.Constexpr[bool],
     early_guard: tla.Constexpr[bool],
     bypass_kv_cache: tla.Constexpr[bool],
@@ -570,7 +567,7 @@ def _mode2_query_range(
         # from the others' sparse reads.
         if tla.arch.block_idx() % 4 < 3:
             cache_mode = tla.Int32(4)
-    # Both the fixed pass and its guarded online-softmax replay must assign
+    # Both the resident-PV pass and its guarded online-softmax replay must assign
     # each row to the same Cube core, even when a phase starts mid-wave.
     stop = query_rows
     start = tla.as_numeric(0)
@@ -608,7 +605,7 @@ def _mode2_query_range(
             causal,
             split_startup or (stream_queries and not mixed_kv_cache),
         )
-        stream_tiles = fixed and stream_queries
+        stream_tiles = resident_pv and stream_queries
         first_task = first
         core_count = tla.arch.block_num()
         carried = task != first_task if stream_tiles else False
@@ -636,7 +633,7 @@ def _mode2_query_range(
                     _mode2_load_table(table, block_table, seq, table_width)
             else:
                 _mode2_load_table(table, block_table, seq, table_width)
-        if fixed:
+        if resident_pv:
             # Replay uses this FP32 tile buffer only after all prefetch banks drain.
             raw = tla.recast_ptr(bufs.ub_otmp_full, dtype=tla.UInt8)
             stride = KV_BLOCK // 4 * _MODE2_UB_RECORD_BYTES
@@ -660,10 +657,8 @@ def _mode2_query_range(
                     pages,
                     pair_descriptors,
                 )
-            _csa_init_fixed_decode(
-                sync, bufs, sinks, rows, 0, tla.as_numeric(int(has_sinks)) == 1, guard
-            )
-            _mode2_fixed_tiles(
+
+            _resident_pv_tiles(
                 sync,
                 bufs,
                 q,
@@ -705,11 +700,12 @@ def _mode2_query_range(
                 column_sums,
                 split_startup,
                 masked_cast,
-                (stream_tiles and not mixed_kv_cache) or (fixed and packed_lengths),
+                (stream_tiles and not mixed_kv_cache) or (resident_pv and packed_lengths),
                 pair_descriptors,
                 depth_ready,
                 descriptor_mask,
                 context_policy=context_policy,
+
             )
         else:
             vec_init_from_sinks(
@@ -945,6 +941,7 @@ def sparse_flash_mla_quant_mode2_kernel(
                 packed_lengths,
                 phase=1,
                 context_policy=context_policy,
+
             )
             _mode2_query_range(
                 sync,
@@ -995,6 +992,7 @@ def sparse_flash_mla_quant_mode2_kernel(
                 False,
                 phase=2,
                 context_policy=context_policy,
+
             )
         else:
             _mode2_query_range(
@@ -1045,6 +1043,7 @@ def sparse_flash_mla_quant_mode2_kernel(
                 descriptor_mask,
                 packed_lengths,
                 context_policy=context_policy,
+
             )
     else:
         _mode2_query_range(
@@ -1095,14 +1094,15 @@ def sparse_flash_mla_quant_mode2_kernel(
             descriptor_mask,
             packed_lengths,
             context_policy=context_policy,
+
         )
     if not early_guard:
         _store_decode_guard(guard, guard_data, guard_written)
     _wait_decode_guard(guard_written, guard_visible)
     flags = _vector_tensor(tla.recast_ptr(guard_data, dtype=tla.Int32), 16, 1)
     if flags[0] | flags[8] != 0:
-        # The fixed exponent is safe for |score| <= 32. Replay this core's
-        # query range with online softmax when any live score exceeds the bound.
+        # The online range guard covers large peak shifts and sparse holes. Replay the
+        # affected core with direct per-tile BF16 weights.
         _mode2_query_range(
             sync,
             bufs,
@@ -1149,6 +1149,7 @@ def sparse_flash_mla_quant_mode2_kernel(
             False,
             packed_lengths=packed_lengths,
             context_policy=context_policy,
+
         )
 
 
@@ -1355,92 +1356,3 @@ def _run_quant_mode2(
     ):
         out[: rows - width * _MODE2_PAGE_SIZE].zero_()
     return out, lse
-
-
-def run(
-    q,
-    quant_mode,
-    ori_kv=None,
-    cmp_kv=None,
-    ori_sparse_indices=None,
-    cmp_sparse_indices=None,
-    ori_block_table=None,
-    cmp_block_table=None,
-    cu_seqlens_q=None,
-    cu_seqlens_ori_kv=None,
-    cu_seqlens_cmp_kv=None,
-    seqused_q=None,
-    seqused_ori_kv=None,
-    seqused_cmp_kv=None,
-    cmp_residual_kv=None,
-    ori_topk_length=None,
-    cmp_topk_length=None,
-    sinks=None,
-    metadata=None,
-    rope_head_dim=None,
-    softmax_scale=None,
-    cmp_ratio=1,
-    ori_mask_mode=0,
-    cmp_mask_mode=0,
-    ori_win_left=-1,
-    ori_win_right=-1,
-    layout_q="BSND",
-    layout_kv="BSND",
-    topk_value_mode=1,
-    return_softmax_lse=False,
-    packed_causal_topk=False,
-):
-    """Run quant_mode=2 on the current NPU stream.
-
-    Mode 2 takes TND BF16 queries of width 576 and one paged FP8 KV head.
-    Each 128-token page contains 656-byte records with 512 E4M3FN NoPE
-    bytes, 64 BF16 RoPE values and four FP32 scales for 128 NoPE values each.
-    Only the 512 NoPE values contribute to the output. The logical top-k
-    indices may be padded with -1. Set packed_causal_topk only when valid
-    entries occupy the first min(visible KV length, 2048) slots or fewer,
-    with all remaining slots set to -1. TND query offsets include the initial zero.
-    """
-    if int(quant_mode) == 2:
-        if layout_q != "TND" or layout_kv not in ("PA_BBND", "PA_BSND"):
-            raise NotImplementedError("quant_mode=2 requires TND query and paged KV")
-        if (
-            any(
-                tensor is not None
-                for tensor in (
-                    cmp_kv,
-                    cmp_sparse_indices,
-                    cmp_block_table,
-                    cu_seqlens_cmp_kv,
-                    seqused_cmp_kv,
-                    cmp_residual_kv,
-                    cmp_topk_length,
-                )
-            )
-            or int(cmp_ratio) != 1
-            or int(cmp_mask_mode) != 0
-        ):
-            raise NotImplementedError(
-                "quant_mode=2 supports one original sparse KV input"
-            )
-        if int(ori_mask_mode) not in (0, 3) or int(topk_value_mode) != 1:
-            raise NotImplementedError(
-                "quant_mode=2 requires logical top-k and mask mode 0 or 3"
-            )
-        if rope_head_dim is not None and int(rope_head_dim) != ROPE_DIM:
-            raise NotImplementedError("only rope_head_dim=64 is implemented")
-        return _run_quant_mode2(
-            q,
-            ori_kv,
-            ori_sparse_indices,
-            ori_block_table,
-            cu_seqlens_q,
-            seqused_q,
-            seqused_ori_kv,
-            ori_topk_length,
-            sinks,
-            softmax_scale,
-            int(ori_mask_mode),
-            bool(return_softmax_lse),
-            bool(packed_causal_topk),
-        )
-    raise NotImplementedError("this kernel implements quant_mode=2")

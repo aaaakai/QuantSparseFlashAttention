@@ -6,6 +6,7 @@ import os
 import time
 from pathlib import Path
 
+import numpy as np
 import torch
 
 import ascendc_reference
@@ -60,6 +61,8 @@ def main():
     parser.add_argument('--output', type=Path, required=True)
     parser.add_argument('--warmup', type=int, default=2)
     parser.add_argument('--trials', type=int, default=7)
+    parser.add_argument('--page-order', choices=('sequential', 'shuffled'),
+                        default=os.environ.get('QSFA_PROFILE_PAGE_ORDER', 'sequential'))
     parser.add_argument('--case-file', type=Path, help='JSON list of [B, S1, S2] triples')
     parser.add_argument('--part', type=int, default=0)
     parser.add_argument('--parts', type=int, default=1)
@@ -75,7 +78,7 @@ def main():
                 qsfa_sha256=digest(qsfa.__file__), dispatch_sha256=digest(qsfa.run.__code__.co_filename),
                 operator_files={p.name:digest(p) for p in sorted(Path(qsfa.__file__).parent.glob("*.py"))},
                 ascendc_sink="explicit_fp32_zeros_64", reference=ascendc_reference.provenance(),
-                warmup=args.warmup, trials=args.trials, cases=len(cases), peak_tflops=432)
+                warmup=args.warmup, trials=args.trials, cases=len(cases), peak_tflops=432, page_order=args.page_order)
     (dest / 'environment.json').write_text(json.dumps(meta, indent=2)+'\n')
     storage = None
     group = None
@@ -88,6 +91,11 @@ def main():
             if b * s1 >= 81920:
                 torch.npu.empty_cache()
             storage, data = model_inputs(b, s1, s2, 'npu:0', storage)
+            if args.page_order == 'shuffled':
+                table = data[3]
+                rng = np.random.default_rng(39001 + s1 + s2)
+                pages = rng.permutation(table.numel()).astype(np.int32).reshape(b, -1)
+                table.copy_(torch.from_numpy(pages))
             catlass = prepare_model_runner(data)
             native, keepalive = native_runner(data)
             case = dict(B=b, S1=s1, S2=s2)

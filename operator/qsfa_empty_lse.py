@@ -1,5 +1,4 @@
 """Set the LSE sentinel emitted by AscendC for query rows with no visible KV span."""
-
 import torch
 
 

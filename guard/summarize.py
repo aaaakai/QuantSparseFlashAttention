@@ -5,6 +5,8 @@ import json
 from pathlib import Path
 from statistics import median
 
+from bf16_reference import PEER_NAMES, stored_mode
+
 
 def totals(cases):
     return dict(
@@ -36,6 +38,15 @@ def main():
             if old in r["l2"]:
                 r["l2"][new] = r["l2"].pop(old)
         cases.append(r)
+    modes = {stored_mode(c) for c in cases}
+    if len(modes) != 1:
+        raise ValueError(f"cannot aggregate different BF16 peers: {modes}")
+    mode = modes.pop()
+    # Earlier pytest captures predate some optional diagnostics. Aggregate only common fields.
+    for name in ("l2", "metrics"):
+        fields = set.intersection(*(set(c[name]) for c in cases))
+        for c in cases:
+            c[name] = {k: v for k, v in c[name].items() if k in fields}
     metrics = {}
     for key in cases[0]["metrics"]:
         parts = [c["metrics"][key] for c in cases]
@@ -48,7 +59,7 @@ def main():
     summary = totals(cases)
     summary["primary_l2"] = {
         "field": "bf16_peer", "candidate": "QSFA BF16", "golden": "CPU mathematical FP64",
-        "low_reference": "upstream pytest compute_cpu rounded to BF16",
+        "low_reference_mode": mode, "low_reference": PEER_NAMES[mode],
     }
     summary["metrics"] = metrics
     summary["by_S2"] = {

@@ -13,12 +13,13 @@ HERE = Path(__file__).resolve().parent
 SMOKE = [(1, 6, 1024), (1, 8192, 16384), (4, 4096, 8192)]
 
 
-def measure(directory, cases, trials):
+def measure(directory, cases, trials, page_order='sequential'):
     directory.mkdir(parents=True)
     case_file = directory / 'cases.json'
     case_file.write_text(json.dumps(cases) + '\n')
     profile = directory / 'profile'
-    env = dict(os.environ, QSFA_RUN_DIR=str(directory), QSFA_CASE_FILE=str(case_file), QSFA_TRIALS=str(trials))
+    env = dict(os.environ, QSFA_RUN_DIR=str(directory), QSFA_CASE_FILE=str(case_file), QSFA_TRIALS=str(trials),
+               QSFA_PROFILE_PAGE_ORDER=page_order)
     with (directory / 'msprof.log').open('w') as log:
         subprocess.run(['msprof', '--application=/bin/bash ./profile.sh', f'--output={profile}',
                         '--task-time=on', '--aic-metrics=PipeUtilization'], env=env, cwd=HERE,

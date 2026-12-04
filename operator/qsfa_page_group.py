@@ -1,10 +1,9 @@
 """Batch four adjacent rows into each paged-index translation DMA."""
 import catlass.tla as tla
 import torch
-from mixed_quant_sparse_flash_mla_prefill import NPU_ARCH, _cube_cores, _signal_pipe, _vector_layout, static_range
+from qsfa_phys64 import NPU_ARCH, _cube_cores, _signal_pipe, _vector_layout, static_range
 from qsfa_launch import launch_args
 from qsfa_page_translation import resolve as resolve_single, _translate_tile, TOPK, SEG
-
 _GROUP = 4
 _cache = {}
 

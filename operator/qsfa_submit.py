@@ -2,9 +2,7 @@
 from copy import copy
 from dataclasses import replace
 from struct import Struct
-
 from qsfa_launch import FlatBinding, _SUPPORTED, launch_args as ordinary_args
-
 _POINTERS = Struct('<QQ')
 _PLANS = {}
 _MAX_SHAPES = 16

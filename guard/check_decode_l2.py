@@ -1,10 +1,11 @@
-"""Run the 11 decode guard shapes against the CPU FP64 and BF16 pytest references."""
+"""Run the 11 decode guard shapes against the CPU FP64 and selected BF16 reference."""
 import argparse
 import json
 from pathlib import Path
 
 import torch
 from accuracy import configure_device
+from bf16_reference import pytest_bf16
 from common import PERF_SCALE
 from measure import row_golden
 from model_rows import audit_l2, capture
@@ -35,8 +36,9 @@ def main():
             spec = dict(B=batch, S1=6, S2=capacity, rows=rows, softmax_scale=PERF_SCALE)
             q, records, output, trace, native = capture(spec)
             high = row_golden(q, records, PERF_SCALE)
-            low = pytest_outputs(q, records, 20261202, PERF_SCALE)['default'].bfloat16()
-            result = dict(**spec, dispatch=trace, qsfa=audit_l2(output, high, low), native=audit_l2(native, high, low))
+            upstream = pytest_outputs(q, records, 20261202, PERF_SCALE)['default']
+            low = pytest_bf16(upstream)
+            result = dict(**spec, dispatch=trace, low_reference={'mode': 'pytest'}, qsfa=audit_l2(output, high, low), native=audit_l2(native, high, low))
             print(json.dumps(result, allow_nan=False), file=report)
             passed &= result['qsfa']['passed'] and result['native']['passed']
             torch.npu.empty_cache()

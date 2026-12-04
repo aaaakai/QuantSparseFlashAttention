@@ -15,7 +15,7 @@ import torch
 import ascendc_reference
 import reference
 from accuracy import configure_device, deadline, summarize, synchronize
-from common import (BASE_SHA, CANDIDATE_SHA, ROOT, digest, load_candidate, load_jsonl,
+from common import (ROOT, digest, load_candidate, load_jsonl,
                     model_inputs, run_candidate)
 
 ALIGNMENT_RESERVE = 256 * 1024**2
@@ -233,9 +233,8 @@ def main():
     configure_device(opt.device)
     candidate = load_candidate()
     ref = ascendc_reference if opt.reference == 'ascendc' else reference
-    base_module = importlib.import_module(os.environ.get('QSFA_BASE_MODULE', 'mixed_quant_sparse_flash_mla_prefill'))
-    environment = dict(candidate_sha256=digest(candidate.__file__), dependency_sha256=digest(base_module.__file__),
-                       candidate_module=candidate.__name__, base_module=base_module.__name__,
+    environment = dict(candidate_sha256=digest(candidate.__file__), dispatch_sha256=digest(candidate.run.__code__.co_filename),
+                       candidate_module=candidate.__name__,
                        workload_sha256=digest(workload_path), reference=opt.reference,
                        ref_sha256=digest(ref.__file__),
                        device=opt.device, physical_device=os.environ.get('ASCEND_RT_VISIBLE_DEVICES'),

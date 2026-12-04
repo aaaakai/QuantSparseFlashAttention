@@ -2,10 +2,9 @@
 import catlass.tla as tla
 from qsfa_launch import launch_args
 import torch
-from mixed_quant_sparse_flash_mla_prefill import (
+from qsfa_phys64 import (
     _signal_pipe, _vector_layout, _vector_tensor, _vector_view, _cube_cores, NPU_ARCH, VL,
 )
-
 _cache = {}
 TOPK = 2048
 SEG = 8192
