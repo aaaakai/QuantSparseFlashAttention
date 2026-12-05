@@ -965,16 +965,14 @@ def _mode2_resolve_records(ids, table, resolved, weights, count, visible, pages,
             row = tla.where(valid, row, invalid)
             if tla.const_expr(pair_descriptors):
                 peer = tla.gather(row, peer_lanes)
-                row_u = row.bitcast(tla.UInt32)
-                peer_u = peer.bitcast(tla.UInt32)
-                low = tla.min(row_u, peer_u).bitcast(tla.Int32)
-                high = tla.max(row_u, peer_u).bitcast(tla.Int32)
-                delta = high - low
-                both = tla.cmp(high, zero_i, mode="ge")
-                near = tla.cmp(delta.bitcast(tla.UInt32), max_delta, mode="lt", mask=both)
-                pair = tla.cmp(delta, zero_i, mode="ne", mask=near)
-                # Even lanes contain the lower address, odd lanes contain the tagged distance.
-                pair_entry = tla.where(odd_lanes, tla.bitwise_or(delta, pair_tag), low)
+                first = tla.where(odd_lanes, peer, row)
+                second = tla.where(odd_lanes, row, peer)
+                delta = second - first
+                first_live = tla.cmp(first, zero_i, mode="ge")
+                ascending = tla.cmp(second, first, mode="gt", mask=first_live)
+                pair = tla.cmp(delta.bitcast(tla.UInt32), max_delta, mode="lt", mask=ascending)
+                # A DMA pair must keep the logical order used by the QK and PV reductions.
+                pair_entry = tla.where(odd_lanes, tla.bitwise_or(delta, pair_tag), first)
                 row = tla.where(pair, pair_entry, row)
             _vector_view(descriptors, chunk, VL).store(row.bitcast(tla.UInt32))
             if tla.const_expr(weights is not None):
@@ -1342,11 +1340,9 @@ def _mode2_gather(dst, src, resolved, rows, pair_descriptors, cache_policy):
         else:
             offset_a = (a.to(tla.Int64) & full_word) * tla.Int64(_MODE2_RECORD_BYTES)
             offset_b = (b.to(tla.Int64) & full_word) * tla.Int64(_MODE2_RECORD_BYTES)
-            low = offset_a if offset_a < offset_b else offset_b
-            high = offset_b if offset_a < offset_b else offset_a
-            delta = high - low
+            delta = offset_b - offset_a
             if a != invalid and b != invalid and delta > zero and delta < max_delta:
-                _mode2_copy_records(output, src + low, 2, delta, cache_policy)
+                _mode2_copy_records(output, src + offset_a, 2, delta, cache_policy)
             else:
                 _mode2_copy_singles(output, src, a, b, offset_a, offset_b, cache_policy)
 _CONTEXT_STRIPE_MASK = 7 << 14
@@ -1371,22 +1367,19 @@ def _mode2_gather_admitted(dst, src, resolved, rows):
         a = ids[row]
         b = ids[row + 1]
         out = dst + row * _MODE2_UB_RECORD_BYTES
-        lo = a if a < b else b
-        hi = b if a < b else a
-        delta = hi - lo
-        # Match the existing two-row DMA order, even when the rows use different policies.
-        if lo >= 0 and delta > 0 and delta <= _MAX_DMA_ROW_DELTA:
-            low_hot = (lo & tla.Int32(_CONTEXT_STRIPE_MASK)) == 0
-            high_hot = (hi & tla.Int32(_CONTEXT_STRIPE_MASK)) == 0
-            if low_hot == high_hot:
-                address = src + lo.to(tla.Int64) * tla.Int64(_MODE2_RECORD_BYTES)
-                if low_hot:
+        delta = b - a
+        if a >= 0 and delta > 0 and delta <= _MAX_DMA_ROW_DELTA:
+            first_hot = (a & tla.Int32(_CONTEXT_STRIPE_MASK)) == 0
+            second_hot = (b & tla.Int32(_CONTEXT_STRIPE_MASK)) == 0
+            if first_hot == second_hot:
+                address = src + a.to(tla.Int64) * tla.Int64(_MODE2_RECORD_BYTES)
+                if first_hot:
                     _mode2_copy_records(out, address, 2, delta * _MODE2_RECORD_BYTES, tla.params.CachePolicy.NORMAL)
                 else:
                     _mode2_copy_records(out, address, 2, delta * _MODE2_RECORD_BYTES, tla.params.CachePolicy.DISABLE)
             else:
-                _mode2_copy_admitted_row(out, src, lo)
-                _mode2_copy_admitted_row(out + _MODE2_UB_RECORD_BYTES, src, hi)
+                _mode2_copy_admitted_row(out, src, a)
+                _mode2_copy_admitted_row(out + _MODE2_UB_RECORD_BYTES, src, b)
         else:
             _mode2_copy_admitted_row(out, src, a)
             _mode2_copy_admitted_row(out + _MODE2_UB_RECORD_BYTES, src, b)
@@ -1399,21 +1392,15 @@ def _mode2_gather_padded(dst, src, resolved, rows):
     for row in tla.range(0,rows,2):
         a = ids[row]
         b = ids[row+1]
-        low = a if a < b else b
-        high = b if a < b else a
-        delta = high - low
-        out = dst + row*_MODE2_UB_RECORD_BYTES
-        if low >= 0 and delta > 0 and delta <= (2147483647 // 896):
-            _mode2_copy_records(out,src+low.to(tla.Int64)*tla.Int64(896),2,delta*896,policy)
-        elif low >= 0 and delta > 0 and delta <= _MAX_DMA_ROW_DELTA:
-            # Retain the unpadded pair order when the padded DMA stride is too large.
-            _mode2_copy_records(out, src + low.to(tla.Int64) * tla.Int64(896), 1, 896, policy)
-            _mode2_copy_records(out + _MODE2_UB_RECORD_BYTES, src + high.to(tla.Int64) * tla.Int64(896), 1, 896, policy)
+        delta = b - a
+        out = dst + row * _MODE2_UB_RECORD_BYTES
+        if a >= 0 and delta > 0 and delta <= (2147483647 // 896):
+            _mode2_copy_records(out, src + a.to(tla.Int64) * tla.Int64(896), 2, delta * 896, policy)
         else:
             if a >= 0:
-                _mode2_copy_records(out,src+a.to(tla.Int64)*tla.Int64(896),1,896,policy)
+                _mode2_copy_records(out, src + a.to(tla.Int64) * tla.Int64(896), 1, 896, policy)
             if b >= 0:
-                _mode2_copy_records(out+_MODE2_UB_RECORD_BYTES,src+b.to(tla.Int64)*tla.Int64(896),1,896,policy)
+                _mode2_copy_records(out + _MODE2_UB_RECORD_BYTES, src + b.to(tla.Int64) * tla.Int64(896), 1, 896, policy)
 
 
 @tla.jit
